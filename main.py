@@ -3,10 +3,12 @@ import asyncio
 import re
 import time
 import logging
+import random
 from urllib.parse import quote
 from html import escape
 
 import aiohttp
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.filters import Command, CommandStart
@@ -174,7 +176,6 @@ async def ask_vision(question: str, image_url: str, system: str) -> str:
 
 
 async def get_telegram_photo_url(msg: Message) -> str | None:
-    """Публичная ссылка на фото из Telegram — её отдаём ИИ напрямую"""
     photo = msg.photo[-1] if msg.photo else (msg.document if msg.document and msg.document.mime_type.startswith("image/") else None)
     if not photo:
         return None
@@ -358,7 +359,6 @@ async def buttons(cb: CallbackQuery):
 @dp.callback_query(F.data.startswith("img_more"))
 async def image_more(cb: CallbackQuery):
     _, size, prompt = cb.data.split("|", 2)
-    import random
     await do_image(cb.message, prompt, size, seed=random.randint(1, 999999))
     await cb.answer()
 
@@ -448,9 +448,29 @@ async def chat(msg: Message):
         await msg.answer(chunk)
 
 
+# ---------------- Мини-веб-сервер (чтобы Render видел порт) ----------------
+
+async def run_web():
+    app = web.Application()
+    app.router.add_get("/", lambda r: web.Response(text="Neai is running ✅"))
+    port = int(os.getenv("PORT", 8000))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    log.info(f"Веб-сервер слушает порт {port}")
+    while True:
+        await asyncio.sleep(3600)
+
+
+# ---------------- Запуск ----------------
+
 async def main():
     log.info("Neai запущен ✅")
-    await dp.start_polling(bot)
+    await asyncio.gather(
+        run_web(),
+        dp.start_polling(bot),
+    )
 
 
 if __name__ == "__main__":
