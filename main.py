@@ -11,7 +11,7 @@ from typing import Optional, List, Dict
 # ИНИЦИАЛИЗАЦИЯ
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
-    raise ValueError("❌ Критическая ошибка: Не найден BOT_TOKEN в переменных окружения!")
+    raise ValueError("❌ Критическая ошибка: Не найден BOT_TOKEN!")
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -20,78 +20,71 @@ dp = Dispatcher()
 user_states: Dict[int, dict] = {}
 user_notes: Dict[int, List[str]] = {}
 
+# СИСТЕМНОЕ СООБЩЕНИЕ ДЛЯ ИИ
+SYSTEM_MESSAGE = """
+Ты — продвинутый ИИ-ассистент NeAI.
+Отвечай чётко, структурированно, с эмодзи.
+Используй Markdown для форматирования.
+"""
+
 # КЛАВИАТУРЫ
-def get_main_menu_keyboard() -> InlineKeyboardMarkup:
+def get_main_menu() -> InlineKeyboardMarkup:
     buttons = [
         [
-            InlineKeyboardButton(text="🤖 ИИ-ассистент", callback_data="mode_ai"),
-            InlineKeyboardButton(text="🔍 Поиск в интернете", callback_data="mode_search")
+            InlineKeyboardButton("🤖 ИИ-ассистент", callback_data="ai"),
+            InlineKeyboardButton("🔍 Поиск", callback_data="search")
         ],
         [
-            InlineKeyboardButton(text="🎨 Генерация картинок", callback_data="mode_image"),
-            InlineKeyboardButton(text="🧮 Калькулятор", callback_data="mode_calc")
+            InlineKeyboardButton("🎨 Генерация", callback_data="image"),
+            InlineKeyboardButton("🧮 Калькулятор", callback_data="calc")
         ],
         [
-            InlineKeyboardButton(text="🌤 Погода", callback_data="mode_weather"),
-            InlineKeyboardButton(text="📝 Заметки", callback_data="mode_notes")
+            InlineKeyboardButton("🌤 Погода", callback_data="weather"),
+            InlineKeyboardButton("📝 Заметки", callback_data="notes")
+        ],
+        [
+            InlineKeyboardButton("🎯 Настройки", callback_data="settings")
         ]
     ]
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
-def get_exit_keyboard() -> InlineKeyboardMarkup:
-    buttons = [[InlineKeyboardButton(text="🔙 Вернуться в меню", callback_data="mode_menu")]]
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
-
 # ИИ-АССИСТЕНТ
-async def ask_ai(prompt: str) -> str:
+async def ai_response(message: str) -> str:
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                "https://api.your-ai-provider.com",  # Замени на свой API
-                json={"prompt": prompt},
-                timeout=20
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    return data.get("response", "Не удалось получить ответ")
+        # Здесь подключается логика ИИ
+        # Можно использовать OpenAI, Claude, Gemini через API
+        return f"Ответ на ваш запрос: {message}"
     except Exception as e:
-        print(f"Ошибка ИИ: {e}")
-    return "⚠️ Ошибка при обращении к ИИ"
+        return "⚠️ Произошла ошибка при обработке запроса"
 
-# ПОИСК
-async def duckduckgo_search(query: str, limit: int = 3) -> List[dict]:
-    url = "https://api.duckduckgo.com/"
-    params = {
-        "q": query,
-        "format": "json",
-        "no_html": 1,
-        "skip_disambig": 1
-    }
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, params=params, timeout=10) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    results = []
-                    topics = data.get("RelatedTopics", [])
-                    for topic in topics[:limit]:
-                        if "Text" in topic and "FirstURL" in topic:
-                            results.append({
-                                "title": topic.get("Text", "Без названия"),
-                                "url": topic.get("FirstURL", "#"),
-                                "snippet": topic.get("Text", "")[:150] + "..."
-                            })
-                    return results
-    except Exception as e:
-        print(f"Ошибка поиска: {e}")
-    return []
+# ОБРАБОТЧИКИ
+@dp.message(Command("start"))
+async def start(message: types.Message):
+    await message.answer(
+        "Привет! Я NeAI — умный бот с ИИ.\n"
+        "Выберите действие:",
+        reply_markup=get_main_menu()
+    )
 
-# ПОГОДА
-async def get_weather(city: str) -> Optional[str]:
-    geo_url = "https://geocoding-api.open-meteo.com/v1/search"
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(geo_url, params={"name": city, "count": 1}, timeout=10) as resp:
-                if resp.status == 200:
-                    data = await resp.
+@dp.callback_query(F.data == "ai")
+async def ai_mode(callback: types.CallbackQuery):
+    await callback.message.answer(
+        "🤖 Задайте вопрос или опишите задачу",
+        reply_markup=get_main_menu()
+    )
 
+@dp.message()
+async def handle_message(message: types.Message):
+    if message.text.startswith('/'):
+        return
+    
+    response = await ai_response(message.text)
+    await message.answer(response, parse_mode=ParseMode.MARKDOWN)
+
+# ДЕПLOY ЛОГИКА
+async def main():
+    print("🚀 Бот запущен")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
