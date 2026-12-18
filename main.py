@@ -4,13 +4,15 @@ import re
 import time
 import logging
 import random
+import json
 from urllib.parse import quote
 from html import escape
 
 import aiohttp
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from aiogram.types import (Message, InlineKeyboardMarkup, InlineKeyboardButton,
+                           CallbackQuery, ReplyKeyboardMarkup, KeyboardButton)
 from aiogram.filters import Command, CommandStart
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
@@ -23,10 +25,17 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "СЮДА_ТОКЕН")
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
+# ---------------- Промпты ----------------
+
 SYSTEM_PROMPT = (
-    "Ты — Neai, дружелюбный ИИ-ассистент. Отвечай на русском языке, просто и "
-    "по-человечески. Не используй markdown-таблицы и символ #. Если просят "
-    "картинку — скажи, что это делается кнопкой «Картинка»."
+    "Ты — Neai, умный и дружелюбный ИИ-помощник. Твои сильные стороны:\n"
+    "- отвечай просто и по-человечески, на русском языке;\n"
+    "- если просят решить пример или задачу — решай пошагово и всегда давай ответ;\n"
+    "- если просят написать код — давай рабочий код;\n"
+    "- если просят объяснить тему — объясняй понятно, с примерами;\n"
+    "- не используй markdown-таблицы и символ #;\n"
+    "- будь кратким, но полным: не растягивай ответ, если можно ответить короче;\n"
+    "- если не знаешь точно — честно скажи и предложи, как проверить."
 )
 
 SEARCH_PROMPT = (
@@ -57,11 +66,57 @@ PHOTO_PROMPT = (
     "Пиши на русском."
 )
 
-user_memory = {}
-user_mode = {}
-stats = {"users": set(), "messages": 0, "images": 0, "searches": 0}
+TRANSLATE_PROMPT = (
+    "Ты — переводчик Neai. Переводи текст точно и естественно. Если язык "
+    "не указан, определяй: русский текст переводи на английский, иностранный — "
+    "на русский. В ответе давай ТОЛЬКО перевод, без пояснений."
+)
+
+QUIZ_GEN_PROMPT = (
+    "Ты — ведущий викторины Neai. Придумай один интересный вопрос по теме, "
+    "которую тебе дали. Формат строго такой:\n"
+    "Вопрос: <текст вопроса>\n"
+    "A) <вариант>\nB) <вариант>\nC) <вариант>\nD) <вариант>\n"
+    "Правильный: <буква>\n"
+    "Ничего кроме этого не пиши. На русском."
+)
+
+# ---------------- Состояние ----------------
+
+user_memory = {}     # uid -> список (вопрос, ответ)
+user_mode = {}       # uid -> режим
+quiz_state = {}      # uid -> {"q":..., "answer": "A", "topic":..., "score": int, "asked": int}
+notes = {}           # uid -> список заметок
+stats = {"users": set(), "messages": 0, "images": 0, "searches": 0, "quiz": 0}
 
 IMG_SIZES = {"std": (1024, 1024), "wide": (1280, 720), "tall": (768, 1344)}
+
+MODES_INFO = {
+    "chat": "💬 Режим чата. Просто пиши — я отвечу, посчитаю, объясню.",
+    "search": "🔍 Режим поиска. Напиши запрос обычными словами.",
+    "photo": "📸 Режим «по фото». Пришли картинку — распознаю и расскажу.",
+    "dz": "📚 Режим ДЗ. Пришли фото задания или напиши условие — решу по шагам.",
+    "image": "🖼 Режим картинок. Опиши, что нарисовать.",
+    "ideas": "💡 Режим идей. Напиши тему — накидаю вариантов.",
+    "translate": "🌍 Режим переводчика. Просто пиши текст — переведу. Можно указать язык: «на немецкий: привет».",
+    "weather": "🌦 Режим погоды. Напиши город (например: Норильск).",
+    "notes": "📝 Режим заметок. Пиши текст — сохраню. Кнопка «📋 Показать» — весь список.",
+}
+
+MAIN_BUTTONS = ["💬 Чат", "🔍 Поиск", "📸 По фото", "📚 ДЗ",
+                "🖼 Картинка", "💡 Идеи", "🌍 Переводчик", "🌦 Погода",
+                "🎯 Викторина", "📝 Заметки", "❓ Помощь", "🧹 Сброс"]
+
+BTN_TO_MODE = {
+    "💬 Чат": "chat", "🔍 Поиск": "search", "📸 По фото": "photo",
+    "📚 ДЗ": "dz", "🖼 Картинка": "image", "💡 Идеи": "ideas",
+    "🌍 Переводчик": "translate", "🌦 Погода": "weather",
+    "🎯 Викторина": "quiz", "📝 Заметки": "notes",
+}
+
+MODE_EMOJI = {"chat": "💬", "search": "🔍", "photo": "📸", "dz": "📚",
+              "image": "🖼", "ideas": "💡", "translate": "🌍",
+              "weather": "🌦", "quiz": "🎯", "notes": "📝"}
 
 
 # ---------------- Оформление ----------------
@@ -95,32 +150,36 @@ def split_text(text: str, limit: int = 3800):
     return parts
 
 
-def main_menu():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton("💬 Поболтать", callback_data="mode_chat"),
-         InlineKeyboardButton("🔍 Поиск", callback_data="mode_search")],
-        [InlineKeyboardButton("📸 По фото", callback_data="mode_photo"),
-         InlineKeyboardButton("📚 ДЗ", callback_data="mode_dz")],
-        [InlineKeyboardButton("🖼 Картинка", callback_data="mode_image"),
-         InlineKeyboardButton("💡 Идеи", callback_data="mode_ideas")],
-        [InlineKeyboardButton("❓ Помощь", callback_data="help"),
-         InlineKeyboardButton("🧹 Сброс", callback_data="clear_mem")],
-    ])
+def reply_menu():
+    rows, row = [], []
+    for b in MAIN_BUTTONS:
+        row.append(KeyboardButton(b))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True,
+                               input_field_placeholder="Напиши запрос или выбери кнопку 👇")
 
 
 HELP_TEXT = (
     frame("Neai · Помощь", "❓") + "\n\n"
     "<b>Что я умею:</b>\n"
-    "💬 <b>Поболтать</b> — отвечаю на вопросы, помню контекст\n"
+    "💬 <b>Чат</b> — отвечаю на вопросы, считаю, объясняю темы, пишу код\n"
     "🔍 <b>Поиск</b> — ищу в интернете и пересказываю суть + ссылки\n"
     "📸 <b>По фото</b> — распознаю, что на картинке, и рассказываю\n"
     "📚 <b>ДЗ</b> — решаю домашку пошагово (фото задания или текст)\n"
     "🖼 <b>Картинка</b> — генерирую изображение по описанию\n"
-    "💡 <b>Идеи</b> — накидаю 7 идей по любой теме\n\n"
+    "💡 <b>Идеи</b> — накидаю 7 идей по любой теме\n"
+    "🌍 <b>Переводчик</b> — переведу на любой язык\n"
+    "🌦 <b>Погода</b> — погода в любом городе прямо сейчас\n"
+    "🎯 <b>Викторина</b> — игра с вопросами и счётом\n"
+    "📝 <b>Заметки</b> — записываю твои мысли по команде\n\n"
     "<b>Команды:</b>\n"
-    "/start — меню · /image, /search, /dz, /stats, /help\n\n"
-    "<i>Совет: в режиме ДЗ можно просто скинуть фото задания — я перепишу "
-    "условие и решу. В режиме «По фото» скинь картинку — опишу и подскажу.</i>"
+    "/start — меню · /mode — сменить режим · /notes — заметки\n"
+    "/stats — статистика · /help — помощь\n\n"
+    "<i>Кнопки меню всегда внизу экрана — переключайся в один тап.</i>"
 )
 
 
@@ -146,7 +205,6 @@ async def ask_ai(question: str, system: str = SYSTEM_PROMPT, retries: int = 2) -
 
 
 async def ask_vision(question: str, image_url: str, system: str) -> str:
-    """Распознавание фото через открытый vision-эндпоинт Pollinations (без ключа)"""
     payload = {
         "model": "openai",
         "messages": [{
@@ -176,7 +234,9 @@ async def ask_vision(question: str, image_url: str, system: str) -> str:
 
 
 async def get_telegram_photo_url(msg: Message) -> str | None:
-    photo = msg.photo[-1] if msg.photo else (msg.document if msg.document and msg.document.mime_type.startswith("image/") else None)
+    photo = msg.photo[-1] if msg.photo else (
+        msg.document if msg.document and msg.document.mime_type and
+        msg.document.mime_type.startswith("image/") else None)
     if not photo:
         return None
     file = await bot.get_file(photo.file_id)
@@ -247,7 +307,7 @@ def image_url(prompt: str, size: str = "std", seed: int | None = None) -> str:
 
 async def do_image(msg: Message, prompt: str, size: str = "std", seed: int | None = None):
     if not prompt:
-        await msg.answer("Напиши описание: <i>/image кот-космонавт</i>")
+        await msg.answer("Опиши, что нарисовать: <i>кот-космонавт</i>")
         return
     wait = await msg.answer("🎨 Рисую…")
     url = image_url(prompt, size, seed)
@@ -265,7 +325,102 @@ async def do_image(msg: Message, prompt: str, size: str = "std", seed: int | Non
         await wait.edit_text(f"🖼 Картинка готова: {url}")
 
 
-# ---------------- По фото и ДЗ ----------------
+# ---------------- Погода (open-meteo, без ключей) ----------------
+
+WEATHER_CODES = {
+    0: "☀️ Ясно", 1: "🌤 Преимущественно ясно", 2: "⛅️ Переменная облачность",
+    3: "☁️ Облачно", 45: "🌫 Туман", 48: "🌫 Изморозь",
+    51: "🌦 Морось", 53: "🌦 Морось", 55: "🌦 Морось",
+    61: "🌧 Дождь", 63: "🌧 Дождь", 65: "🌧 Сильный дождь",
+    71: "🌨 Снег", 73: "🌨 Снег", 75: "❄️ Сильный снег", 77: "🌨 Снежные зёрна",
+    80: "🌦 Ливни", 81: "🌦 Ливни", 82: "⛈ Сильные ливни",
+    85: "🌨 Снежные ливни", 86: "🌨 Снежные ливни",
+    95: "⛈ Гроза", 96: "⛈ Гроза с градом", 99: "⛈ Сильная гроза с градом",
+}
+
+
+async def get_weather(city: str) -> str:
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": city, "count": 1, "language": "ru", "format": "json"},
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                geo = await resp.json()
+            if not geo.get("results"):
+                return f"😕 Не нашёл город «{esc(city)}». Проверь название."
+            g = geo["results"][0]
+            lat, lon = g["latitude"], g["longitude"]
+            async with session.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": lat, "longitude": lon,
+                    "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
+                    "daily": "temperature_2m_max,temperature_2m_min",
+                    "timezone": "auto", "forecast_days": 1,
+                },
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                w = await resp.json()
+        cur = w["current"]
+        day = w["daily"]
+        code = cur.get("weather_code", 0)
+        desc = WEATHER_CODES.get(code, "🌀 Неизвестно")
+        wind = cur.get("wind_speed_10m", 0)
+        return (
+            frame(f"Погода · {g['name']}", "🌦") + "\n\n"
+            f"{desc}\n\n"
+            f"🌡 Температура: <b>{cur.get('temperature_2m')}°C</b> "
+            f"(ощущается как {cur.get('apparent_temperature')}°C)\n"
+            f"💧 Влажность: {cur.get('relative_humidity_2m')}%\n"
+            f"💨 Ветер: {wind} км/ч\n"
+            f"📈 Днём: до {day['temperature_2m_max'][0]}°C\n"
+            f"📉 Ночью: до {day['temperature_2m_min'][0]}°C"
+        )
+    except Exception as e:
+        log.warning(f"Weather failed: {e}")
+        return "⚠️ Сервис погоды не отвечает. Попробуй позже."
+
+
+# ---------------- Викторина ----------------
+
+QUIZ_TOPICS = ["космос", "животные", "история", "кино", "спорт", "наука", "география", "игры"]
+
+
+async def quiz_new_question(uid: int):
+    topic = random.choice(QUIZ_TOPICS)
+    raw = await ask_ai(topic, system=QUIZ_GEN_PROMPT)
+    m_q = re.search(r"Вопрос:\s*(.+)", raw)
+    m_ans = re.search(r"Правильный:\s*([A-Dа-яА-Яa-zA-Z])", raw)
+    if not m_q or not m_ans:
+        # запасной вопрос
+        return {"q": "Сколько планет в Солнечной системе?", "answer": "B",
+                "topic": topic, "fallback": True}
+    answer = m_ans.group(1).upper()
+    return {"q": m_q.group(1).strip(), "answer": answer, "topic": topic, "raw": raw}
+
+
+async def send_quiz_question(msg: Message, uid: int):
+    st = quiz_state.get(uid)
+    q = st["q"]
+    if st.get("fallback"):
+        text = (f"🎯 <b>Викторина · вопрос {st['asked']}</b>\n\n{esc(q)}\n\n"
+                "A) 7\nB) 8\nC) 9\nD) 10")
+    else:
+        text = f"🎯 <b>Викторина · вопрос {st['asked']}</b>\n\n{esc(st.get('raw', q))}"
+    text += f"\n\n{divider()}\n🏆 Счёт: <b>{st['score']}</b>"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton("A", callback_data=f"quiz|A"),
+         InlineKeyboardButton("B", callback_data=f"quiz|B"),
+         InlineKeyboardButton("C", callback_data=f"quiz|C"),
+         InlineKeyboardButton("D", callback_data=f"quiz|D")],
+        [InlineKeyboardButton("🛑 Закончить игру", callback_data="quiz_stop")],
+    ])
+    await msg.answer(text, reply_markup=kb)
+
+
+# ---------------- Фото и ДЗ ----------------
 
 async def analyze_photo(msg: Message, kind: str):
     wait = await msg.answer("📸 Разбираю фото…" if kind == "photo" else "📚 Решаю задание…")
@@ -304,22 +459,46 @@ async def start(msg: Message):
     user_mode[uid] = "chat"
     stats["users"].add(uid)
     await msg.answer(
-        frame("Neai · Твой ИИ-помощник") + "\n\n"
+        frame("Neai v2 · Твой ИИ-помощник") + "\n\n"
         "Привет! Я — <b>Neai</b> 🤖\n\n"
-        "💬 Поболтаем о чём угодно\n"
+        "💬 Поболтаем — я и задачи порешаю, и темы объясню\n"
         "🔍 Найду инфу в интернете и перескажу суть\n"
         "📸 Распознаю, что на твоём фото\n"
         "📚 Помогу с домашкой — пошагово и понятно\n"
         "🖼 Нарисую картинку по описанию\n"
-        "💡 Придумаю идеи под твою задачу\n\n"
-        "👇 <b>Выбери режим — или просто напиши:</b>",
-        reply_markup=main_menu()
+        "🌍 Переведу на любой язык\n"
+        "🌦 Покажу погоду в любом городе\n"
+        "🎯 Сыграй в викторину — есть счёт!\n"
+        "📝 Запомню твои заметки\n\n"
+        "👇 <b>Выбери кнопку внизу — или просто пиши:</b>",
+        reply_markup=reply_menu()
     )
 
 
 @dp.message(Command("help"))
 async def help_cmd(msg: Message):
-    await msg.answer(HELP_TEXT, reply_markup=main_menu())
+    await msg.answer(HELP_TEXT, reply_markup=reply_menu())
+
+
+@dp.message(Command("mode"))
+async def mode_cmd(msg: Message):
+    uid = msg.from_user.id
+    cur = MODES_INFO.get(user_mode.get(uid, "chat"), "")
+    await msg.answer(f"Текущий режим: <b>{esc(cur)}</b>\n\nВыбери новый кнопкой ниже 👇",
+                     reply_markup=reply_menu())
+
+
+@dp.message(Command("notes"))
+async def notes_cmd(msg: Message):
+    uid = msg.from_user.id
+    user_notes = notes.get(uid, [])
+    if not user_notes:
+        await msg.answer("📝 Заметок пока нет. В режиме «📝 Заметки» напиши что-нибудь — сохраню.")
+        return
+    text = frame("Neai · Заметки", "📝") + "\n\n"
+    for i, n in enumerate(user_notes[-20:], 1):
+        text += f"{i}. {esc(n[:150])}\n"
+    await msg.answer(text)
 
 
 @dp.message(Command("stats"))
@@ -329,31 +508,44 @@ async def stats_cmd(msg: Message):
         f"👥 Пользователей: <b>{len(stats['users'])}</b>\n"
         f"💬 Сообщений: <b>{stats['messages']}</b>\n"
         f"🔍 Поисков: <b>{stats['searches']}</b>\n"
-        f"🎨 Картинок: <b>{stats['images']}</b>"
+        f"🎨 Картинок: <b>{stats['images']}</b>\n"
+        f"🎯 Раундов викторины: <b>{stats['quiz']}</b>"
     )
 
 
-@dp.callback_query(F.data.in_({"mode_chat", "mode_search", "mode_image", "mode_ideas", "mode_photo", "mode_dz", "help", "clear_mem"}))
-async def buttons(cb: CallbackQuery):
+@dp.message(F.photo)
+async def photo_handler(msg: Message):
+    uid = msg.from_user.id
+    mode = user_mode.get(uid, "chat")
+    kind = "dz" if mode == "dz" else "photo"
+    await analyze_photo(msg, kind)
+
+
+@dp.callback_query(F.data.startswith("quiz"))
+async def quiz_buttons(cb: CallbackQuery):
     uid = cb.from_user.id
-    if cb.data == "help":
-        await cb.message.edit_text(HELP_TEXT, reply_markup=main_menu())
-    elif cb.data == "clear_mem":
-        user_memory[uid] = []
-        await cb.answer("🧹 Память очищена!", show_alert=True)
+    st = quiz_state.get(uid)
+    if not st:
+        await cb.answer("Игра не активна", show_alert=True)
         return
+    if cb.data == "quiz_stop":
+        score = st["score"]
+        quiz_state.pop(uid, None)
+        await cb.message.edit_text(f"🎯 Игра окончена! Твой счёт: <b>{score}</b> из {st['asked']}")
+        await cb.answer("До встречи!")
+        return
+    chosen = cb.data.split("|")[1]
+    if chosen == st["answer"]:
+        st["score"] += 1
+        verdict = "✅ <b>Верно!</b>"
     else:
-        modes = {
-            "mode_chat": "💬 Режим чата. Просто пиши — я отвечу.",
-            "mode_search": "🔍 Режим поиска. Напиши запрос обычными словами.",
-            "mode_photo": "📸 Режим «по фото». Пришли картинку — распознаю и расскажу.",
-            "mode_dz": "📚 Режим ДЗ. Пришли фото задания или напиши условие текстом — решу по шагам.",
-            "mode_image": "🖼 Режим картинок. Опиши, что нарисовать.",
-            "mode_ideas": "💡 Режим идей. Напиши тему — накидаю вариантов.",
-        }
-        user_mode[uid] = cb.data.replace("mode_", "")
-        await cb.message.edit_text(frame("Neai") + "\n\n" + modes[cb.data], reply_markup=main_menu())
+        verdict = f"❌ <b>Не-а.</b> Правильный ответ: <b>{esc(st['answer'])}</b>"
+    st["asked"] += 1
     await cb.answer()
+    await cb.message.edit_text(verdict)
+    new_q = await quiz_new_question(uid)
+    st.update(new_q)
+    await send_quiz_question(cb.message, uid)
 
 
 @dp.callback_query(F.data.startswith("img_more"))
@@ -402,20 +594,46 @@ async def do_search_cmd(msg: Message, query: str):
         await msg.answer(chunk)
 
 
-@dp.message(F.photo)
-async def photo_handler(msg: Message):
-    uid = msg.from_user.id
-    mode = user_mode.get(uid, "chat")
-    kind = "photo" if mode in ("photo", "chat", "search", "image", "ideas") else "dz"
-    await analyze_photo(msg, kind)
-
-
 @dp.message(F.text)
 async def chat(msg: Message):
     uid = msg.from_user.id
-    mode = user_mode.get(uid, "chat")
-    text = msg.text
+    text = msg.text.strip()
     stats["messages"] += 1
+
+    # Кнопки главного меню
+    if text in MAIN_BUTTONS:
+        if text == "❓ Помощь":
+            await msg.answer(HELP_TEXT, reply_markup=reply_menu())
+            return
+        if text == "🧹 Сброс":
+            user_memory[uid] = []
+            quiz_state.pop(uid, None)
+            await msg.answer("🧹 Память и счёт викторины очищены!")
+            return
+        mode = BTN_TO_MODE[text]
+        user_mode[uid] = mode
+        if mode == "quiz":
+            stats["quiz"] += 1
+            st = {"asked": 1, "score": 0}
+            q = await quiz_new_question(uid)
+            st.update(q)
+            quiz_state[uid] = st
+            await msg.answer("🎯 Викторина! Отвечай кнопками A/B/C/D под вопросом.")
+            await send_quiz_question(msg, uid)
+            return
+        if mode == "notes":
+            user_notes = notes.get(uid, [])
+            if user_notes:
+                body = "\n".join([f"{i}. {esc(n[:150])}" for i, n in enumerate(user_notes[-20:], 1)])
+                await msg.answer(f"📝 <b>Твои заметки:</b>\n\n{body}\n\nНапиши новую — сохраню.")
+            else:
+                await msg.answer("📝 Режим заметок. Напиши что-нибудь — сохраню. "
+                                 "Кнопка «📝 Заметки» покажет весь список.")
+            return
+        await msg.answer(f"{MODE_EMOJI[mode]} <b>Режим переключён</b>\n\n{esc(MODES_INFO[mode])}")
+        return
+
+    mode = user_mode.get(uid, "chat")
 
     if mode == "image":
         await do_image(msg, text)
@@ -429,6 +647,26 @@ async def chat(msg: Message):
         return
     if mode == "dz":
         await do_dz_text(msg, text)
+        return
+    if mode == "translate":
+        wait = await msg.answer("🌍 Перевожу…")
+        answer = await ask_ai(text, system=TRANSLATE_PROMPT)
+        await wait.delete()
+        await msg.answer(frame("Neai · Перевод", "🌍") + "\n\n" + esc(answer))
+        return
+    if mode == "weather":
+        wait = await msg.answer("🌦 Смотрю погоду…")
+        answer = await get_weather(text)
+        await wait.delete()
+        await msg.answer(answer)
+        return
+    if mode == "notes":
+        notes.setdefault(uid, []).append(text)
+        await msg.answer(f"📝 Записал: <i>«{esc(text[:100])}»</i>\n"
+                         f"Всего заметок: <b>{len(notes[uid])}</b>")
+        return
+    if mode == "quiz":
+        await msg.answer("🎯 Отвечай кнопками A/B/C/D под вопросом. Или нажми «🛑 Закончить игру».")
         return
     if mode == "ideas":
         text = f"Придумай 7 креативных идей по теме: {text}"
@@ -448,7 +686,7 @@ async def chat(msg: Message):
         await msg.answer(chunk)
 
 
-# ---------------- Мини-веб-сервер (чтобы Render видел порт) ----------------
+# ---------------- Мини-веб-сервер (порт для Render) ----------------
 
 async def run_web():
     app = web.Application()
@@ -466,7 +704,7 @@ async def run_web():
 # ---------------- Запуск ----------------
 
 async def main():
-    log.info("Neai запущен ✅")
+    log.info("Neai v2 запущен ✅")
     await asyncio.gather(
         run_web(),
         dp.start_polling(bot),
