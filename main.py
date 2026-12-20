@@ -2160,7 +2160,7 @@ class AstraResearchPro(AstraResearch):
                     "Попробуй повторить запрос позже.\n\n"
                     f"Техническая причина: {str(error)[:180]}"
                 )
-
+        reasoning_plan = build_reasoning_plan(query, results)
         source_text = "\n\n".join(
             f"[{index}] {item['title']}\n"
             f"Материал: {item['text']}\n"
