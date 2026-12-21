@@ -2287,7 +2287,242 @@ class Astra78TripleDatabaseEngine:
             ).isoformat()
         }
 
+# ============================================================
+# MISSING PART 3/10 — ASTRA EVIDENCE DATABASE
+# ============================================================
 
+class Astra78EvidenceDatabase:
+
+    VERSION = "1.0"
+    DATABASE = "astra_evidence_v1.db"
+
+    def __init__(self, database=None):
+        self.database = database or self.DATABASE
+        self.lock = astra78_threading.RLock()
+        self._initialize()
+
+    def _connect(self):
+        conn = astra78_sqlite3.connect(self.database, timeout=30)
+        conn.row_factory = astra78_sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    def _initialize(self):
+        with self.lock:
+            with self._connect() as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS claims (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        claim_text TEXT NOT NULL,
+                        status TEXT DEFAULT 'unverified',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS evidence (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        claim_id INTEGER NOT NULL,
+                        source_name TEXT,
+                        source_url TEXT,
+                        source_type TEXT DEFAULT 'unknown',
+                        published_at TEXT,
+                        content TEXT,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY(claim_id) REFERENCES claims(id) ON DELETE CASCADE
+                    )
+                """)
+                conn.commit()
+
+    def add_claim(self, claim_text):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "INSERT INTO claims (claim_text, status, created_at, updated_at) VALUES (?, 'unverified', ?, ?)",
+                    (str(claim_text), now, now)
+                )
+                conn.commit()
+                return {"id": cur.lastrowid, "created": True}
+
+    def add_evidence(self, claim_id, source_name=None, source_url=None,
+                     source_type="unknown", published_at=None, content=None):
+        now = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            with self._connect() as conn:
+                cur = conn.execute("""
+                    INSERT INTO evidence
+                    (claim_id, source_name, source_url, source_type, published_at, content, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (int(claim_id), source_name, source_url, source_type,
+                      published_at, content, now))
+                conn.commit()
+                return {"id": cur.lastrowid, "created": True}
+
+    def get_claim_report(self, claim_id):
+        with self.lock:
+            with self._connect() as conn:
+                claim = conn.execute(
+                    "SELECT * FROM claims WHERE id = ?", (int(claim_id),)
+                ).fetchone()
+                if not claim:
+                    return None
+                evidence = conn.execute(
+                    "SELECT * FROM evidence WHERE claim_id = ?", (int(claim_id),)
+                ).fetchall()
+                return {
+                    "claim": dict(claim),
+                    "evidence": [dict(r) for r in evidence],
+                    "conflicts": []
+                }
+
+    def check_integrity(self):
+        with self.lock:
+            with self._connect() as conn:
+                result = conn.execute("PRAGMA integrity_check").fetchone()[0]
+                return {"integrity": result, "healthy": result == "ok"}
+
+    def get_status(self):
+        with self.lock:
+            with self._connect() as conn:
+                claims = conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0]
+                evidence = conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+                return {
+                    "database": self.database,
+                    "version": self.VERSION,
+                    "claims": claims,
+                    "evidence": evidence,
+                    "status": "READY"
+                }
+
+
+# ============================================================
+# MISSING PART 4/10 — ASTRA GENESIS DATABASE
+# ============================================================
+
+class Astra78GenesisDatabase:
+
+    VERSION = "1.0"
+    DATABASE = "astra_genesis_v1.db"
+
+    def __init__(self, database=None):
+        self.database = database or self.DATABASE
+        self.lock = astra78_threading.RLock()
+        self._initialize()
+
+    def _connect(self):
+        conn = astra78_sqlite3.connect(self.database, timeout=30)
+        conn.row_factory = astra78_sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    def _initialize(self):
+        with self.lock:
+            with self._connect() as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS genesis_knowledge (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        category TEXT,
+                        title TEXT,
+                        content TEXT,
+                        source_name TEXT,
+                        source_url TEXT,
+                        source_type TEXT DEFAULT 'unknown',
+                        provenance TEXT,
+                        confidence REAL DEFAULT 0.0,
+                        verification_status TEXT DEFAULT 'pending',
+                        metadata TEXT DEFAULT '{}',
+                        stale INTEGER DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                """)
+                conn.commit()
+
+    @staticmethod
+    def _extract_keywords(query, extra=""):
+        text = (str(query) + " " + str(extra)).casefold()
+        return [w for w in astra78_re.findall(r"\w+", text) if len(w) >= 2]
+
+    @classmethod
+    def _hash(cls, category, content):
+        raw = (str(category or "").casefold() + "|" + str(content or "").casefold()).strip()
+        return astra78_hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def add_knowledge(self, category, title, content, source_name=None,
+                      source_url=None, source_type="unknown", provenance=None,
+                      confidence=0.0, verification_status="pending", metadata=None):
+        now = datetime.now(timezone.utc).isoformat()
+        meta = astra78_json.dumps(metadata or {}, ensure_ascii=False)
+        with self.lock:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT id FROM genesis_knowledge WHERE title = ? AND content = ?",
+                    (title, content)
+                ).fetchone()
+                if existing:
+                    return {"id": existing["id"], "created": False, "duplicate": True}
+                cur = conn.execute("""
+                    INSERT INTO genesis_knowledge
+                    (category, title, content, source_name, source_url, source_type,
+                     provenance, confidence, verification_status, metadata, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (category, title, content, source_name, source_url, source_type,
+                      provenance, float(confidence), verification_status, meta, now, now))
+                conn.commit()
+                return {"id": cur.lastrowid, "created": True, "duplicate": False}
+
+    def search(self, query, limit=20):
+        keywords = self._extract_keywords(query)
+        if not keywords:
+            return []
+        conditions = []
+        params = []
+        for w in keywords:
+            conditions.append("(lower(title) LIKE ? OR lower(content) LIKE ?)")
+            params.extend(["%" + w + "%", "%" + w + "%"])
+        sql = "SELECT * FROM genesis_knowledge WHERE " + " OR ".join(conditions) + " LIMIT ?"
+        params.append(int(limit))
+        with self.lock:
+            with self._connect() as conn:
+                rows = conn.execute(sql, params).fetchall()
+                return [dict(r) for r in rows]
+
+    def mark_stale(self, older_than_days=365):
+        with self.lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "UPDATE genesis_knowledge SET stale = 1 WHERE stale = 0"
+                )
+                conn.commit()
+                return cur.rowcount
+
+    def check_integrity(self):
+        with self.lock:
+            with self._connect() as conn:
+                result = conn.execute("PRAGMA integrity_check").fetchone()[0]
+                return {"integrity": result, "healthy": result == "ok"}
+
+    def get_status(self):
+        with self.lock:
+            with self._connect() as conn:
+                total = conn.execute("SELECT COUNT(*) FROM genesis_knowledge").fetchone()[0]
+                return {
+                    "database": self.database,
+                    "version": self.VERSION,
+                    "total_knowledge": total,
+                    "status": "READY"
+                }
+
+
+# ============================================================
+# INITIALIZE MISSING DATABASES
+# ============================================================
+
+astra78_evidence_db = Astra78EvidenceDatabase()
+astra78_genesis_db = Astra78GenesisDatabase()
 # Initialize triple database engine.
 astra78_triple_db = Astra78TripleDatabaseEngine(
     core=astra78_core_db,
