@@ -622,7 +622,7 @@ class AstraCore:
 
             return True
 
-    def register_module(self, name):
+    def register_module(self, name, metadata=None):
 
         if name not in self.modules:
             self.modules[name] = True
