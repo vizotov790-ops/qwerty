@@ -6487,7 +6487,7 @@ class AstraDatasetNormalizer:
 class AstraDatasetBuilder:
 
     def __init__(self):
-        self.database = ASTRA_DATABASES["dataset"]
+        self.database = ASTRA_DATABASES["datasets"]
         self.initialized = False
         self.lock = asyncio.Lock()
 
