@@ -47,9 +47,7 @@ class Config:
     BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
     ADMIN_IDS_RAW = os.getenv("ADMIN_IDS", "").strip()
 
-    DATA_DIR = Path(
-        os.getenv("DATA_DIR", "./astra_data")
-    )
+    DATA_DIR = Path("./astra_data")
 
     BACKUP_DIR = DATA_DIR / "backups"
     LOG_DIR = DATA_DIR / "logs"
