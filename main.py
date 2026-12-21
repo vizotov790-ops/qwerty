@@ -4500,3 +4500,33 @@ def astra78_search(query, limit=10):
 # END OF PART 10/10
 # ASTRA 7.8 CONTROL CENTER CREATED
 # ============================================================
+
+# ============================================================
+# RENDER HEALTH CHECK SERVER
+# ============================================================
+
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Astra78HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"ASTRA 7.8 OK")
+
+    def log_message(self, format, *args):
+        pass
+
+
+def astra78_start_health_server():
+    port = int(astra78_os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), Astra78HealthHandler)
+    server.serve_forever()
+
+
+threading.Thread(
+    target=astra78_start_health_server,
+    daemon=True
+).start()
