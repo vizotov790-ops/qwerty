@@ -6939,8 +6939,7 @@ class AstraDatasetBuilder:
 # DATASET EXPORT ENGINE
 # ============================================================
 
-class
-AstraDatasetExporter:
+class AstraDatasetExporter:
 
     def __init__(self):
         self.database = ASTRA_DATABASES["datasets"]
