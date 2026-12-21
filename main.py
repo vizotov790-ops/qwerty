@@ -6939,11 +6939,14 @@ class AstraDatasetBuilder:
 # DATASET EXPORT ENGINE
 # ============================================================
 
-class AstraDatasetExporter:
+class 
+AstraDatasetExporter:
 
     def __init__(self):
-    self.database = ASTRA_DATABASES["datasets"]
-    self.initialized = False
+        self.database = ASTRA_DATABASES["datasets"]
+        self.initialized = False
+        self.lock = asyncio.Lock()
+
     async def export(
         self,
         dataset_id,
