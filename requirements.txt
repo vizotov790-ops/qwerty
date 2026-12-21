@@ -1,5 +1,7 @@
+
 python-telegram-bot>=20,<23
-aiohttp>=3.9
+aiohttp>=3.9,<4
+
 
 
 
