@@ -4847,7 +4847,7 @@ class AstraUnifiedTruthEngine:
 
         self.initialized = True
 
-        await ASTRA_CORE.register_module(
+        ASTRA_CORE.register_module(
             "unified_truth_engine",
             {
                 "version": "2.0",
@@ -9848,7 +9848,7 @@ async def astra_initialize_security():
         }
     )
 
-    await ASTRA_CORE.register_module(
+    ASTRA_CORE.register_module(
 
         "security_system",
 
