@@ -6942,8 +6942,8 @@ class AstraDatasetBuilder:
 class AstraDatasetExporter:
 
     def __init__(self):
-        self.database = ASTRA_DATABASES["dataset"]
-
+    self.database = ASTRA_DATABASES["datasets"]
+    self.initialized = False
     async def export(
         self,
         dataset_id,
